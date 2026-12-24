@@ -371,4 +371,630 @@
     // Inicializar Mapa Leaflet
     const map = L.map("map", { zoomControl: false }).setView([-38.7359, -72.5904], 11);
     L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      attribution: "&copy
+      attribution: "&copy; OpenStreetMap",
+      maxZoom: 19
+    }).addTo(map);
+    const markersLayer = L.layerGroup().addTo(map);
+
+    // Estado de la app
+    let allReports = [];
+    let currentFilter = "todos";
+    let currentComuna = "Todas";
+    let compressedPhotoBase64 = "";
+
+    // Toast
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.remove("hidden");
+      setTimeout(() => el.classList.add("hidden"), 2800);
+    }
+
+    // Autenticación Google + Rol Admin
+    onAuthStateChanged(auth, (user) => {
+      currentUser = user;
+      isAdmin = !!(user && user.email && user.email.toLowerCase() === ADMIN_EMAIL);
+
+      const btnAuth = document.getElementById("btnAuth");
+      if (btnAuth) {
+        if (user) {
+          btnAuth.innerHTML = isAdmin
+            ? `🛡️ Admin`
+            : `👤 ${user.displayName ? user.displayName.split(" ")[0] : "Salir"}`;
+        } else {
+          btnAuth.innerHTML = "🔑 Entrar";
+        }
+      }
+      render();
+    });
+
+    window.iniciarSesionGoogle = async function () {
+      try {
+        await signInWithPopup(auth, provider);
+        showToast("Sesión iniciada correctamente");
+      } catch (e) {
+        console.error(e);
+        alert("No se pudo iniciar sesión. Verifica que jorgebullan.github.io esté en Dominios autorizados en Firebase.");
+      }
+    };
+
+    window.toggleAuth = function () {
+      if (currentUser) {
+        if (confirm("¿Cerrar sesión de " + currentUser.email + "?")) {
+          signOut(auth).then(() => showToast("Sesión cerrada"));
+        }
+      } else {
+        window.iniciarSesionGoogle();
+      }
+    };
+
+    window.eliminarReporte = async function (reporteId, ownerUid) {
+      if (!currentUser) {
+        alert("Debes iniciar sesión primero.");
+        return;
+      }
+      if (!isAdmin && currentUser.uid !== ownerUid) {
+        alert("No tienes permiso para borrar este aviso.");
+        return;
+      }
+      const texto = isAdmin ? "como Administrador" : "tu publicación";
+      if (!confirm(`¿Seguro que deseas eliminar este aviso ${texto}?`)) return;
+      try {
+        await deleteDoc(doc(db, "reportes", reporteId));
+        showToast("Aviso eliminado");
+      } catch (e) {
+        console.error(e);
+        alert("No se pudo eliminar: " + e.message);
+      }
+    };
+
+    // Comprimir foto en el navegador (mantiene la app 100% gratis en Firestore)
+    function compressImage(file, maxSize = 720, quality = 0.65) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          const img = new Image();
+          img.onload = () => {
+            const canvas = document.createElement("canvas");
+            let w = img.width;
+            let h = img.height;
+            if (w > h && w > maxSize) {
+              h = Math.round((h * maxSize) / w);
+              w = maxSize;
+            } else if (h >= w && h > maxSize) {
+              w = Math.round((w * maxSize) / h);
+              h = maxSize;
+            }
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext("2d");
+            ctx.drawImage(img, 0, 0, w, h);
+            resolve(canvas.toDataURL("image/jpeg", quality));
+          };
+          img.onerror = reject;
+          img.src = e.target.result;
+        };
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+    }
+
+    document.getElementById("inputFoto").addEventListener("change", async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      try {
+        compressedPhotoBase64 = await compressImage(file, 720, 0.65);
+        const preview = document.getElementById("fotoPreview");
+        preview.src = compressedPhotoBase64;
+        preview.classList.remove("hidden");
+        document.getElementById("fotoPlaceholder").classList.add("hidden");
+      } catch (err) {
+        showToast("No se pudo procesar la foto");
+      }
+    });
+
+    // GPS
+    document.getElementById("btnUseGps").addEventListener("click", () => {
+      const info = document.getElementById("gpsInfo");
+      if (!navigator.geolocation) {
+        showToast("GPS no disponible en este dispositivo");
+        return;
+      }
+      info.textContent = "Obteniendo ubicación...";
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const lat = pos.coords.latitude;
+          const lng = pos.coords.longitude;
+          setPickerLocation(lat, lng, true);
+          showToast("Ubicación GPS agregada");
+        },
+        () => {
+          info.textContent = "No se pudo obtener GPS";
+          showToast("Activa el permiso de ubicación");
+        },
+        { enableHighAccuracy: true, timeout: 10000 }
+      );
+    });
+
+    document.getElementById("btnLocate").addEventListener("click", () => {
+      if (!navigator.geolocation) return showToast("GPS no disponible");
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          map.setView([pos.coords.latitude, pos.coords.longitude], 15);
+          L.circleMarker([pos.coords.latitude, pos.coords.longitude], {
+            radius: 7,
+            fillColor: "#2563eb",
+            color: "#fff",
+            weight: 2,
+            fillOpacity: 0.9
+          }).addTo(map);
+        },
+        () => showToast("Activa el permiso de ubicación")
+      );
+    });
+
+    // Tabs
+    const viewMap = document.getElementById("viewMap");
+    const viewList = document.getElementById("viewList");
+    const tabMap = document.getElementById("tabMap");
+    const tabList = document.getElementById("tabList");
+
+    tabMap.addEventListener("click", () => {
+      viewMap.classList.remove("hidden");
+      viewList.classList.add("hidden");
+      tabMap.classList.replace("text-slate-400", "text-brand-500");
+      tabMap.classList.replace("font-semibold", "font-bold");
+      tabList.classList.replace("text-brand-500", "text-slate-400");
+      tabList.classList.replace("font-bold", "font-semibold");
+      setTimeout(() => map.invalidateSize(), 150);
+    });
+
+    tabList.addEventListener("click", () => {
+      viewList.classList.remove("hidden");
+      viewMap.classList.add("hidden");
+      tabList.classList.replace("text-slate-400", "text-brand-500");
+      tabList.classList.replace("font-semibold", "font-bold");
+      tabMap.classList.replace("text-brand-500", "text-slate-400");
+      tabMap.classList.replace("font-bold", "font-semibold");
+    });
+
+    // --- Mini mapa selector + Autocompletado de direcciones reales (Photon + Nominatim) ---
+    let pickerMap = null;
+    let pickerMarker = null;
+    let addressConfirmed = false;
+    const inputSector = document.getElementById("inputSector");
+    const suggestionsEl = document.getElementById("addressSuggestions");
+    const inputLat = document.getElementById("inputLat");
+    const inputLng = document.getElementById("inputLng");
+    const gpsInfo = document.getElementById("gpsInfo");
+    const addrBadge = document.getElementById("addrBadge");
+
+    function setConfirmedUI(confirmed) {
+      addressConfirmed = confirmed;
+      if (confirmed) {
+        addrBadge.textContent = "✓ Ubicación confirmada";
+        addrBadge.className = "ml-1 text-[10px] font-bold text-emerald-600";
+        inputSector.classList.remove("border-red-400");
+        inputSector.classList.add("border-emerald-500");
+      } else {
+        addrBadge.textContent = "Pendiente de confirmar";
+        addrBadge.className = "ml-1 text-[10px] font-bold text-amber-600";
+        inputSector.classList.remove("border-emerald-500");
+        inputLat.value = "";
+        inputLng.value = "";
+        gpsInfo.textContent = "Elige una sugerencia o toca el mapa";
+      }
+    }
+
+    function initPickerMap() {
+      const comunaObj = COMUNAS.find(c => c.nombre === inputComuna.value) || COMUNAS[0];
+      if (!pickerMap) {
+        pickerMap = L.map("pickerMap", { zoomControl: true }).setView([comunaObj.lat, comunaObj.lng], 13);
+        L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+          attribution: "&copy; OSM",
+          maxZoom: 19
+        }).addTo(pickerMap);
+
+        pickerMap.on("click", (e) => {
+          setPickerLocation(e.latlng.lat, e.latlng.lng, true);
+        });
+      }
+      setTimeout(() => pickerMap.invalidateSize(), 200);
+    }
+
+    async function reverseGeocode(lat, lng) {
+      try {
+        const res = await fetch(`https://photon.komoot.io/reverse?lat=${lat}&lon=${lng}`);
+        const data = await res.json();
+        if (data && data.features && data.features.length > 0) {
+          const p = data.features[0].properties;
+          const parts = [p.name || p.street, p.housenumber, p.city || p.district].filter(Boolean);
+          if (parts.length > 0) inputSector.value = parts.join(", ");
+        }
+      } catch (err) {}
+    }
+
+    function setPickerLocation(lat, lng, doReverse = false) {
+      inputLat.value = lat;
+      inputLng.value = lng;
+      gpsInfo.textContent = `Fijado (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+      setConfirmedUI(true);
+      if (pickerMap) {
+        if (!pickerMarker) {
+          pickerMarker = L.marker([lat, lng], { draggable: true }).addTo(pickerMap);
+          pickerMarker.on("dragend", (ev) => {
+            const p = ev.target.getLatLng();
+            setPickerLocation(p.lat, p.lng, true);
+          });
+        } else {
+          pickerMarker.setLatLng([lat, lng]);
+        }
+        pickerMap.setView([lat, lng], Math.max(pickerMap.getZoom(), 15));
+      }
+      if (doReverse) reverseGeocode(lat, lng);
+    }
+
+    inputComuna.addEventListener("change", () => {
+      const c = COMUNAS.find(item => item.nombre === inputComuna.value);
+      if (c && pickerMap) {
+        pickerMap.setView([c.lat, c.lng], 13);
+      }
+      if (!addressConfirmed) {
+        gpsInfo.textContent = "Elige una sugerencia o toca el mapa";
+      }
+    });
+
+    async function searchRealAddress() {
+      const qText = inputSector.value.trim();
+      if (qText.length < 3) {
+        suggestionsEl.innerHTML = `<li class="px-3 py-2 text-slate-500">Escribe al menos 3 letras para buscar</li>`;
+        suggestionsEl.classList.remove("hidden");
+        return;
+      }
+      const comunaObj = COMUNAS.find(c => c.nombre === inputComuna.value) || COMUNAS[0];
+      const fullQuery = `${qText}, ${comunaObj.nombre}, Chile`;
+      suggestionsEl.innerHTML = `<li class="px-3 py-2 text-slate-400">Buscando direcciones reales...</li>`;
+      suggestionsEl.classList.remove("hidden");
+
+      let items = [];
+      try {
+        const photonUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(fullQuery)}&limit=6&lat=${comunaObj.lat}&lon=${comunaObj.lng}`;
+        const res = await fetch(photonUrl);
+        const data = await res.json();
+        if (data && data.features) {
+          items = data.features.map(f => {
+            const p = f.properties;
+            const name = [p.name || p.street, p.housenumber, p.city || p.district || comunaObj.nombre].filter(Boolean).join(", ");
+            return {
+              lat: f.geometry.coordinates[1],
+              lng: f.geometry.coordinates[0],
+              name: name || qText
+            };
+          });
+        }
+      } catch (err) {}
+
+      if (items.length === 0) {
+        try {
+          const nomUrl = `https://nominatim.openstreetmap.org/search?format=json&limit=5&countrycodes=cl&q=${encodeURIComponent(fullQuery)}`;
+          const res2 = await fetch(nomUrl);
+          const data2 = await res2.json();
+          items = (data2 || []).map(it => ({
+            lat: parseFloat(it.lat),
+            lng: parseFloat(it.lon),
+            name: it.display_name.split(",").slice(0, 3).join(", ")
+          }));
+        } catch (err) {}
+      }
+
+      if (items.length === 0) {
+        suggestionsEl.innerHTML = `<li class="px-3 py-2 text-amber-600 font-semibold">Sin coincidencias — toca el mapa abajo para fijar el punto exacto</li>`;
+        return;
+      }
+
+      suggestionsEl.innerHTML = items.map(it =>
+        `<li data-lat="${it.lat}" data-lng="${it.lng}" data-name="${escapeHtml(it.name)}" class="px-3 py-2.5 cursor-pointer hover:bg-orange-50 active:bg-orange-100 text-slate-700 font-medium">📍 ${escapeHtml(it.name)}</li>`
+      ).join("");
+
+      suggestionsEl.querySelectorAll("li[data-lat]").forEach(li => {
+        li.addEventListener("click", () => {
+          const lat = parseFloat(li.dataset.lat);
+          const lng = parseFloat(li.dataset.lng);
+          inputSector.value = li.dataset.name;
+          suggestionsEl.classList.add("hidden");
+          setPickerLocation(lat, lng, false);
+        });
+      });
+    }
+
+    let searchTimer = null;
+    inputSector.addEventListener("input", () => {
+      setConfirmedUI(false);
+      clearTimeout(searchTimer);
+      if (inputSector.value.trim().length < 3) {
+        suggestionsEl.classList.add("hidden");
+        return;
+      }
+      searchTimer = setTimeout(searchRealAddress, 350);
+    });
+
+    document.getElementById("btnSearchAddr").addEventListener("click", searchRealAddress);
+
+    document.addEventListener("click", (e) => {
+      if (!inputSector.contains(e.target) && !suggestionsEl.contains(e.target)) {
+        suggestionsEl.classList.add("hidden");
+      }
+    });
+
+    // Modal reporte (exige login con Google)
+    const reportModal = document.getElementById("reportModal");
+    document.getElementById("btnOpenReport").addEventListener("click", () => {
+      if (!currentUser) {
+        if (confirm("Para publicar un aviso, primero inicia sesión con tu cuenta de Google.")) {
+          window.iniciarSesionGoogle();
+        }
+        return;
+      }
+      reportModal.classList.remove("hidden");
+      initPickerMap();
+    });
+    document.getElementById("btnCloseReport").addEventListener("click", () => {
+      reportModal.classList.add("hidden");
+      suggestionsEl.classList.add("hidden");
+    });
+
+    // Visor foto pantalla completa
+    const photoModal = document.getElementById("photoModal");
+    const photoModalImg = document.getElementById("photoModalImg");
+    window.openPhoto = (src) => {
+      photoModalImg.src = src;
+      photoModal.classList.remove("hidden");
+    };
+    photoModal.addEventListener("click", (e) => {
+      if (e.target === photoModal) photoModal.classList.add("hidden");
+    });
+
+    // Filtros
+    document.querySelectorAll(".filter-chip").forEach(btn => {
+      btn.addEventListener("click", () => {
+        currentFilter = btn.dataset.filter;
+        document.querySelectorAll(".filter-chip").forEach(b => {
+          b.classList.remove("bg-brand-500", "text-white");
+          b.classList.add("bg-slate-100");
+        });
+        btn.classList.remove("bg-slate-100");
+        btn.classList.add("bg-brand-500", "text-white");
+        render();
+      });
+    });
+
+    comunaFilter.addEventListener("change", () => {
+      currentComuna = comunaFilter.value;
+      if (currentComuna !== "Todas") {
+        const found = COMUNAS.find(c => c.nombre === currentComuna);
+        if (found) map.setView([found.lat, found.lng], 13);
+      } else {
+        map.setView([-38.7359, -72.5904], 9);
+      }
+      render();
+    });
+
+    function escapeHtml(str) {
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function formatDate(ts) {
+      if (!ts || !ts.toDate) return "Reciente";
+      const d = ts.toDate();
+      return d.toLocaleDateString("es-CL", { day: "2-digit", month: "short" }) + " " +
+             d.toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" });
+    }
+
+    function render() {
+      const filtered = allReports
+        .filter(r => {
+          const matchTipo = currentFilter === "todos" || r.tipo === currentFilter;
+          const matchComuna = currentComuna === "Todas" || r.comuna === currentComuna;
+          return matchTipo && matchComuna;
+        })
+        .sort((a, b) => {
+          if (a.tipo === b.tipo) return 0;
+          return a.tipo === "avistamiento" ? -1 : 1;
+        });
+
+      // Render Mapa
+      markersLayer.clearLayers();
+      filtered.forEach(r => {
+        if (typeof r.lat !== "number" || typeof r.lng !== "number") return;
+        const isPerdida = r.tipo === "perdida";
+        const icon = L.divIcon({
+          className: `custom-pin ${isPerdida ? "pin-perdida" : "pin-avistamiento"}`,
+          html: isPerdida ? "!" : "👀",
+          iconSize: [34, 34],
+          iconAnchor: [17, 17]
+        });
+        const cleanPhone = String(r.telefono || "").replace(/[^\d+]/g, "");
+        const canDelete = isAdmin || (currentUser && r.userId && currentUser.uid === r.userId);
+        const popupHtml = `
+          <div style="width:210px;font-family:sans-serif;">
+            ${r.foto ? `<img src="${r.foto}" onclick="openPhoto(this.src)" style="width:100%;max-height:220px;object-fit:contain;background:#f1f5f9;border-radius:10px;cursor:pointer;margin-bottom:6px;" />` : ""}
+            <div style="font-size:10px;font-weight:800;text-transform:uppercase;color:${isPerdida ? "#ef4444" : "#059669"};margin-bottom:2px;">
+              ${isPerdida ? "Perdida" : "Avistamiento"} · ${escapeHtml(r.comuna)}
+            </div>
+            <div style="font-size:14px;font-weight:800;color:#1e293b;">${escapeHtml(r.nombre)}</div>
+            <div style="font-size:11px;color:#475569;margin-bottom:6px;">${escapeHtml(r.sector)}</div>
+            <div style="display:flex;gap:6px;">
+              <a href="tel:${cleanPhone}" style="flex:1;text-align:center;background:#F97316;color:#fff;font-size:11px;font-weight:700;padding:6px;border-radius:8px;text-decoration:none;">Llamar</a>
+              <a href="https://www.google.com/maps/search/?api=1&query=${r.lat},${r.lng}" target="_blank" style="flex:1;text-align:center;background:#e2e8f0;color:#1e293b;font-size:11px;font-weight:700;padding:6px;border-radius:8px;text-decoration:none;">Mapa</a>
+            </div>
+            ${canDelete ? `
+              <button onclick="eliminarReporte('${r.id}', '${r.userId || ""}')"
+                style="width:100%;margin-top:6px;background:#dc2626;color:#fff;border:none;border-radius:8px;padding:6px;font-size:11px;font-weight:700;cursor:pointer;">
+                ${isAdmin ? "🛡️ Eliminar (Admin)" : "🗑️ Eliminar mi aviso"}
+              </button>
+            ` : ""}
+          </div>
+        `;
+        L.marker([r.lat, r.lng], { icon }).bindPopup(popupHtml).addTo(markersLayer);
+      });
+
+      // Render Lista
+      const container = document.getElementById("reportsContainer");
+      if (filtered.length === 0) {
+        container.innerHTML = `
+          <div class="text-center py-14 text-slate-400">
+            <div class="text-4xl mb-2">🐾</div>
+            <p class="font-bold text-slate-500 text-sm">Aún no hay reportes aquí</p>
+            <p class="text-xs mt-1">Toca el botón <strong>+</strong> para publicar el primero.</p>
+          </div>
+        `;
+        return;
+      }
+
+      container.innerHTML = filtered.map(r => {
+        const isPerdida = r.tipo === "perdida";
+        const cleanPhone = String(r.telefono || "").replace(/[^\d+]/g, "");
+        const canDelete = isAdmin || (currentUser && r.userId && currentUser.uid === r.userId);
+        return `
+          <article class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden flex flex-col">
+            <div class="relative">
+              ${r.foto ? `<img src="${r.foto}" onclick="openPhoto(this.src)" class="w-full max-h-80 object-contain cursor-pointer bg-slate-100" alt="${escapeHtml(r.nombre)}" />` : ""}
+              <span class="absolute top-3 left-3 px-2.5 py-1 rounded-full text-[11px] font-extrabold text-white shadow ${isPerdida ? "bg-red-500" : "bg-emerald-600"}">
+                ${isPerdida ? "PERDIDA" : "AVISTAMIENTO"}
+              </span>
+              <span class="absolute bottom-2 right-2 bg-black/60 text-white text-[10px] font-semibold px-2 py-0.5 rounded-full">
+                ${formatDate(r.createdAt)}
+              </span>
+            </div>
+            <div class="p-3.5">
+              <div class="flex items-start justify-between gap-2">
+                <div>
+                  <h3 class="text-base font-extrabold text-slate-800">${escapeHtml(r.nombre)}</h3>
+                  <p class="text-xs font-semibold text-brand-600">${escapeHtml(r.comuna)} · ${escapeHtml(r.sector)}</p>
+                </div>
+                ${r.raza ? `<span class="text-[11px] font-semibold bg-slate-100 text-slate-600 px-2 py-1 rounded-lg">${escapeHtml(r.raza)}</span>` : ""}
+              </div>
+              ${r.descripcion ? `<p class="text-xs text-slate-600 mt-2 leading-relaxed">${escapeHtml(r.descripcion)}</p>` : ""}
+              <div class="grid grid-cols-2 gap-2 mt-3">
+                <a href="tel:${cleanPhone}" class="bg-brand-500 hover:bg-brand-600 text-white text-xs font-bold py-2.5 rounded-xl text-center transition">
+                  📞 Contactar
+                </a>
+                <a href="https://www.google.com/maps/search/?api=1&query=${r.lat},${r.lng}" target="_blank" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold py-2.5 rounded-xl text-center transition">
+                  🗺️ Cómo llegar
+                </a>
+              </div>
+              ${canDelete ? `
+                <button onclick="eliminarReporte('${r.id}', '${r.userId || ""}')"
+                  class="mt-2 w-full bg-red-600 hover:bg-red-700 text-white text-xs font-bold py-2 rounded-xl transition">
+                  ${isAdmin ? "🛡️ Eliminar (Admin)" : "🗑️ Eliminar mi aviso"}
+                </button>
+              ` : ""}
+            </div>
+          </article>
+        `;
+      }).join("");
+    }
+
+    // Escuchar reportes en tiempo real desde Firestore
+    const q = query(collection(db, "reportes"), orderBy("createdAt", "desc"));
+    onSnapshot(
+      q,
+      (snapshot) => {
+        document.getElementById("connDot").className = "w-2 h-2 rounded-full bg-emerald-300";
+        document.getElementById("connText").textContent = "En vivo";
+        allReports = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+        render();
+      },
+      (err) => {
+        console.error(err);
+        document.getElementById("connDot").className = "w-2 h-2 rounded-full bg-red-300";
+        document.getElementById("connText").textContent = "Error";
+        showToast("Error conectando con Firestore");
+      }
+    );
+
+    // Publicar nuevo reporte
+    document.getElementById("reportForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!currentUser) {
+        showToast("Inicia sesión con Google para publicar");
+        return;
+      }
+      if (!compressedPhotoBase64) {
+        return showToast("Sube una foto de la mascota");
+      }
+      if (!addressConfirmed || !inputLat.value || !inputLng.value) {
+        inputSector.classList.add("border-red-400");
+        inputSector.focus();
+        return showToast("Elige una dirección de la lista, usa tu GPS o toca el mapa");
+      }
+      const btn = document.getElementById("btnSubmit");
+      btn.disabled = true;
+      btn.textContent = "Publicando...";
+
+      const tipo = document.querySelector('input[name="tipo"]:checked').value;
+      const comuna = inputComuna.value;
+      const comunaObj = COMUNAS.find(c => c.nombre === comuna) || COMUNAS[0];
+      const latVal = parseFloat(document.getElementById("inputLat").value);
+      const lngVal = parseFloat(document.getElementById("inputLng").value);
+      const lat = !isNaN(latVal) ? latVal : comunaObj.lat;
+      const lng = !isNaN(lngVal) ? lngVal : comunaObj.lng;
+
+      try {
+        await addDoc(collection(db, "reportes"), {
+          tipo,
+          nombre: document.getElementById("inputNombre").value.trim(),
+          raza: document.getElementById("inputRaza").value.trim(),
+          comuna,
+          sector: document.getElementById("inputSector").value.trim(),
+          telefono: document.getElementById("inputTelefono").value.trim(),
+          descripcion: document.getElementById("inputDescripcion").value.trim(),
+          lat,
+          lng,
+          foto: compressedPhotoBase64,
+          userId: currentUser.uid,
+          userEmail: currentUser.email,
+          userName: currentUser.displayName || "Usuario",
+          createdAt: serverTimestamp()
+        });
+
+        e.target.reset();
+        compressedPhotoBase64 = "";
+        document.getElementById("fotoPreview").classList.add("hidden");
+        document.getElementById("fotoPlaceholder").classList.remove("hidden");
+        setConfirmedUI(false);
+        document.getElementById("gpsInfo").textContent = "Sin fijar aún";
+        document.getElementById("inputLat").value = "";
+        document.getElementById("inputLng").value = "";
+        if (pickerMarker && pickerMap) {
+          pickerMap.removeLayer(pickerMarker);
+          pickerMarker = null;
+        }
+        reportModal.classList.add("hidden");
+        map.setView([lat, lng], 14);
+        showToast("¡Reporte publicado para todos!");
+      } catch (err) {
+        console.error(err);
+        showToast("No se pudo guardar el reporte");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Publicar en el mapa";
+      }
+    });
+  </script>
+
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js').catch((err) => {
+          console.log('SW error:', err);
+        });
+      });
+    }
+  </script>
+</body>
+</html>
