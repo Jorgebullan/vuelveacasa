@@ -382,6 +382,31 @@
     let currentComuna = "Todas";
     let compressedPhotoBase64 = "";
 
+    // Función global para compartir en WhatsApp / Redes
+    window.compartirReporte = function (id) {
+      const r = allReports.find(item => item.id === id);
+      if (!r) return;
+      const tipo = r.tipo === "avistamiento" ? "👀 AVISTAMIENTO" : "🚨 MASCOTA PERDIDA";
+      const comuna = r.comuna || "La Araucanía";
+      const nombre = r.nombre ? `${r.nombre}` : "Mascota";
+      const sector = r.sector ? ` en ${r.sector}` : "";
+      const desc = r.descripcion ? `\n${r.descripcion}` : "";
+      const urlMaps = (typeof r.lat === "number" && typeof r.lng === "number")
+        ? `https://www.google.com/maps/search/?api=1&query=${r.lat},${r.lng}`
+        : "https://jorgebullan.github.io/vuelveacasa/";
+
+      const texto = `${tipo} — ${comuna}\n🐾 ${nombre}${sector}${desc}\n\n📍 Ubicación en el mapa:\n${urlMaps}\n\nCompartido desde VuelveACasa Araucanía:\nhttps://jorgebullan.github.io/vuelveacasa/`;
+
+      if (navigator.share) {
+        navigator.share({
+          title: `VuelveACasa — ${comuna}`,
+          text: texto
+        }).catch(() => {});
+      } else {
+        window.open(`https://wa.me/?text=${encodeURIComponent(texto)}`, "_blank");
+      }
+    };
+
     // Toast
     function showToast(msg) {
       const el = document.getElementById("toast");
@@ -448,7 +473,7 @@
       }
     };
 
-    // Comprimir foto en el navegador (mantiene la app 100% gratis en Firestore)
+    // Comprimir foto en el navegador (mantiene la app gratis en Firestore)
     function compressImage(file, maxSize = 720, quality = 0.65) {
       return new Promise((resolve, reject) => {
         const reader = new FileReader();
@@ -831,6 +856,10 @@
               <a href="tel:${cleanPhone}" style="flex:1;text-align:center;background:#F97316;color:#fff;font-size:11px;font-weight:700;padding:6px;border-radius:8px;text-decoration:none;">Llamar</a>
               <a href="https://www.google.com/maps/search/?api=1&query=${r.lat},${r.lng}" target="_blank" style="flex:1;text-align:center;background:#e2e8f0;color:#1e293b;font-size:11px;font-weight:700;padding:6px;border-radius:8px;text-decoration:none;">Mapa</a>
             </div>
+            <button onclick="compartirReporte('${r.id}')"
+              style="width:100%;margin-top:6px;background:#10b981;color:#fff;border:none;border-radius:8px;padding:6px;font-size:11px;font-weight:700;cursor:pointer;">
+              📲 Compartir en WhatsApp / Redes
+            </button>
             ${canDelete ? `
               <button onclick="eliminarReporte('${r.id}', '${r.userId || ""}')"
                 style="width:100%;margin-top:6px;background:#dc2626;color:#fff;border:none;border-radius:8px;padding:6px;font-size:11px;font-weight:700;cursor:pointer;">
@@ -887,6 +916,10 @@
                   🗺️ Cómo llegar
                 </a>
               </div>
+              <button onclick="compartirReporte('${r.id}')"
+                class="mt-2 w-full bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold py-2.5 rounded-xl transition flex items-center justify-center gap-1.5 shadow-sm">
+                📲 Compartir en WhatsApp / Redes
+              </button>
               ${canDelete ? `
                 <button onclick="eliminarReporte('${r.id}', '${r.userId || ""}')"
                   class="mt-2 w-full bg-red-600 hover:bg-red-700 text-white text-xs font-bold py-2 rounded-xl transition">
@@ -996,24 +1029,25 @@
       });
     }
   </script>
-  <!-- Cartel de inicio -->
-<div id="splash-jorge" class="fixed inset-0 z-[99999] bg-orange-500 flex flex-col items-center justify-center px-6 text-center transition-opacity duration-500">
-  <img src="icon-192.png" alt="VuelveACasa" class="w-24 h-24 rounded-2xl shadow-lg mb-5 bg-white p-1">
-  <h1 class="text-white text-3xl font-extrabold tracking-tight mb-2">VuelveACasa</h1>
-  <p class="text-white/95 text-sm font-medium tracking-widest uppercase">
-    desarrollado por jorge perez
-  </p>
-</div>
 
-<script>
-  window.addEventListener('load', () => {
-    const splash = document.getElementById('splash-jorge');
-    if (!splash) return;
-    setTimeout(() => {
-      splash.classList.add('opacity-0', 'pointer-events-none');
-      setTimeout(() => splash.remove(), 500);
-    }, 2200); // Dura 2.2 segundos
-  });
-</script>
+  <!-- Cartel de inicio -->
+  <div id="splash-jorge" class="fixed inset-0 z-[99999] bg-orange-500 flex flex-col items-center justify-center px-6 text-center transition-opacity duration-500">
+    <img src="icon-192.png" alt="VuelveACasa" class="w-24 h-24 rounded-2xl shadow-lg mb-5 bg-white p-1">
+    <h1 class="text-white text-3xl font-extrabold tracking-tight mb-2">VuelveACasa</h1>
+    <p class="text-white/95 text-sm font-medium tracking-widest uppercase">
+      desarrollado por jorge perez
+    </p>
+  </div>
+
+  <script>
+    window.addEventListener('load', () => {
+      const splash = document.getElementById('splash-jorge');
+      if (!splash) return;
+      setTimeout(() => {
+        splash.classList.add('opacity-0', 'pointer-events-none');
+        setTimeout(() => splash.remove(), 500);
+      }, 2200); // Dura 2.2 segundos
+    });
+  </script>
 </body>
 </html>
