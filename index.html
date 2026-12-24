@@ -64,6 +64,7 @@
     }
     .pin-perdida { background-color: #ef4444; }
     .pin-avistamiento { background-color: #10b981; }
+    .pin-reencontrado { background-color: #3b82f6; }
     .safe-bottom { padding-bottom: env(safe-area-inset-bottom, 0px); }
     .hide-scrollbar::-webkit-scrollbar { display: none; }
     .hide-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
@@ -80,7 +81,10 @@
         <p class="text-[11px] text-orange-100 leading-none truncate">Araucanía · En tiempo real</p>
       </div>
     </div>
-    <div class="flex items-center gap-2 shrink-0">
+    <div class="flex items-center gap-1.5 shrink-0">
+      <button id="btnNotif" type="button" onclick="window.activarNotificaciones && window.activarNotificaciones()" title="Alertas de avistamientos" class="bg-white/20 hover:bg-white/30 text-white text-[11px] font-bold px-2 py-1 rounded-full active:scale-95 transition">
+        🔔
+      </button>
       <button id="btnAuth" type="button" onclick="window.toggleAuth && window.toggleAuth()" class="bg-white text-brand-600 text-[11px] font-extrabold px-2.5 py-1 rounded-full shadow-sm active:scale-95 transition">
         🔑 Entrar
       </button>
@@ -99,6 +103,24 @@
     <button data-filter="todos" class="filter-chip bg-brand-500 text-white text-xs font-bold px-3 py-1.5 rounded-full shrink-0 transition">Todos</button>
     <button data-filter="avistamiento" class="filter-chip bg-slate-100 text-emerald-700 text-xs font-bold px-3 py-1.5 rounded-full shrink-0 transition border border-emerald-200">Avistamientos</button>
     <button data-filter="perdida" class="filter-chip bg-slate-100 text-red-600 text-xs font-bold px-3 py-1.5 rounded-full shrink-0 transition border border-red-200">Perdidas</button>
+    <button data-filter="reencontrado" class="filter-chip bg-slate-100 text-blue-700 text-xs font-bold px-3 py-1.5 rounded-full shrink-0 transition border border-blue-200">En casa 🎉</button>
+  </div>
+
+  <!-- BANNER DE ALERTA EN VIVO (COINCIDENCIA DE AVISTAMIENTO) -->
+  <div id="alertBanner" class="hidden fixed top-16 left-3 right-3 z-[130] bg-emerald-600 text-white rounded-2xl shadow-2xl p-3.5 border border-emerald-400">
+    <div class="flex items-start justify-between gap-2">
+      <div class="flex items-start gap-2.5">
+        <span class="text-2xl leading-none">👀</span>
+        <div>
+          <p id="alertBannerTitle" class="text-xs font-extrabold leading-tight">¡Nuevo avistamiento en tu comuna!</p>
+          <p id="alertBannerDesc" class="text-[11px] text-emerald-50 mt-0.5 leading-snug"></p>
+        </div>
+      </div>
+      <button type="button" onclick="document.getElementById('alertBanner').classList.add('hidden')" class="text-white/80 font-bold text-sm px-1">✕</button>
+    </div>
+    <button id="alertBannerBtn" type="button" class="mt-2.5 w-full bg-white text-emerald-700 text-xs font-extrabold py-2 rounded-xl shadow-sm active:scale-[0.98] transition">
+      Ver en el mapa
+    </button>
   </div>
 
   <!-- MAIN CONTENT AREA -->
@@ -201,6 +223,12 @@
           </div>
         </div>
 
+        <!-- Visto última vez a las... -->
+        <div>
+          <label class="block text-xs font-bold text-slate-600 mb-1">Visto por última vez (hora / día)</label>
+          <input id="inputUltimaVez" type="text" placeholder="Ej: Hoy a las 18:30 / Ayer en la mañana" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500" />
+        </div>
+
         <!-- Comuna -->
         <div>
           <label class="block text-xs font-bold text-slate-600 mb-1">Comuna *</label>
@@ -272,7 +300,7 @@
       </p>
       <div class="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 text-left text-[11px] text-emerald-800 space-y-1">
         <p>• Si viste una mascota suelta o desorientada, <strong>repórtala como Avistamiento</strong> con foto y ubicación exacta.</p>
-        <p>• También puedes publicar si se te perdió tu mascota.</p>
+        <p>• Si perdiste tu mascota, activa la campana <strong>🔔</strong> arriba para recibir alertas cuando publiquen un avistamiento en tu comuna.</p>
       </div>
       <button id="btnCloseWelcome" type="button" onclick="document.getElementById('welcomeModal').style.display='none'" class="w-full bg-brand-500 hover:bg-brand-600 active:scale-[0.98] text-white font-extrabold py-3 rounded-xl shadow-md transition text-sm">
         Entendido, ir al mapa
@@ -295,7 +323,8 @@
       orderBy,
       serverTimestamp,
       doc,
-      deleteDoc
+      deleteDoc,
+      updateDoc
     } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
     import {
       getAuth,
@@ -323,6 +352,10 @@
     const ADMIN_EMAIL = "jorgeperezlarenas10@gmail.com";
     let currentUser = null;
     let isAdmin = false;
+
+    // Control de alertas en tiempo real
+    let isFirstSnapshot = true;
+    const seenReportIds = new Set();
 
     // 32 Comunas de la Región de La Araucanía con coordenadas centrales
     const COMUNAS = [
@@ -382,20 +415,119 @@
     let currentComuna = "Todas";
     let compressedPhotoBase64 = "";
 
+    // Notificaciones del navegador / teléfono
+    function actualizarIconoNotif() {
+      const btn = document.getElementById("btnNotif");
+      if (!btn || !("Notification" in window)) return;
+      if (Notification.permission === "granted") {
+        btn.textContent = "🔔✓";
+        btn.className = "bg-emerald-500 text-white text-[11px] font-bold px-2 py-1 rounded-full active:scale-95 transition";
+      } else {
+        btn.textContent = "🔔";
+        btn.className = "bg-white/20 hover:bg-white/30 text-white text-[11px] font-bold px-2 py-1 rounded-full active:scale-95 transition";
+      }
+    }
+
+    window.activarNotificaciones = async function () {
+      if (!("Notification" in window)) {
+        return showToast("Tu navegador no soporta notificaciones");
+      }
+      if (Notification.permission === "granted") {
+        return showToast("Las alertas de avistamientos ya están activas ✓");
+      }
+      try {
+        const res = await Notification.requestPermission();
+        actualizarIconoNotif();
+        if (res === "granted") {
+          showToast("🔔 ¡Alertas activadas! Te avisaremos en vivo");
+        } else {
+          showToast("Permiso de notificaciones denegado");
+        }
+      } catch (e) {
+        showToast("No se pudieron activar las notificaciones");
+      }
+    };
+
+    function irAlReporteEnMapa(r) {
+      document.getElementById("alertBanner").classList.add("hidden");
+      viewMap.classList.remove("hidden");
+      viewList.classList.add("hidden");
+      tabMap.classList.replace("text-slate-400", "text-brand-500");
+      tabMap.classList.replace("font-semibold", "font-bold");
+      tabList.classList.replace("text-brand-500", "text-slate-400");
+      tabList.classList.replace("font-bold", "font-semibold");
+      setTimeout(() => {
+        map.invalidateSize();
+        if (typeof r.lat === "number" && typeof r.lng === "number") {
+          map.setView([r.lat, r.lng], 16);
+        }
+      }, 150);
+    }
+
+    function dispararAlertaAvistamiento(avistamiento, miMascota) {
+      const titulo = `👀 ¡Avistamiento en ${avistamiento.comuna}!`;
+      const cuerpo = `Podría ser ${miMascota.nombre}. Sector: ${avistamiento.sector || avistamiento.comuna}.`;
+
+      // Banner dentro de la app
+      const banner = document.getElementById("alertBanner");
+      document.getElementById("alertBannerTitle").textContent = titulo;
+      document.getElementById("alertBannerDesc").textContent = cuerpo;
+      document.getElementById("alertBannerBtn").onclick = () => irAlReporteEnMapa(avistamiento);
+      banner.classList.remove("hidden");
+
+      // Notificación nativa del teléfono (si el usuario dio permiso)
+      if ("Notification" in window && Notification.permission === "granted") {
+        try {
+          const notif = new Notification(titulo, {
+            body: cuerpo,
+            icon: "./icon-192.png",
+            tag: `avistamiento-${avistamiento.id}`
+          });
+          notif.onclick = () => {
+            window.focus();
+            irAlReporteEnMapa(avistamiento);
+          };
+        } catch (e) {}
+      }
+    }
+
+    function revisarCoincidenciaAvistamiento(nuevoReporte) {
+      if (!currentUser) return;
+      if (nuevoReporte.tipo !== "avistamiento" || nuevoReporte.estado === "reencontrado") return;
+      if (nuevoReporte.userId === currentUser.uid) return; // No alertar si lo subió la misma persona
+
+      const miMascota = allReports.find(
+        r =>
+          r.userId === currentUser.uid &&
+          r.tipo === "perdida" &&
+          r.estado !== "reencontrado" &&
+          r.comuna === nuevoReporte.comuna
+      );
+      if (miMascota) {
+        dispararAlertaAvistamiento(nuevoReporte, miMascota);
+      }
+    }
+
+    actualizarIconoNotif();
+
     // Función global para compartir en WhatsApp / Redes
     window.compartirReporte = function (id) {
       const r = allReports.find(item => item.id === id);
       if (!r) return;
-      const tipo = r.tipo === "avistamiento" ? "👀 AVISTAMIENTO" : "🚨 MASCOTA PERDIDA";
+      const isReencontrado = r.estado === "reencontrado";
+      const tipo = isReencontrado
+        ? "🎉 ¡SE REENCONTRÓ CON SU FAMILIA!"
+        : (r.tipo === "avistamiento" ? "👀 AVISTAMIENTO" : "🚨 MASCOTA PERDIDA");
       const comuna = r.comuna || "La Araucanía";
       const nombre = r.nombre ? `${r.nombre}` : "Mascota";
       const sector = r.sector ? ` en ${r.sector}` : "";
+      const ultimaVez = r.ultimaVez ? `\n🕒 Visto última vez: ${r.ultimaVez}` : "";
       const desc = r.descripcion ? `\n${r.descripcion}` : "";
       const urlMaps = (typeof r.lat === "number" && typeof r.lng === "number")
         ? `https://www.google.com/maps/search/?api=1&query=${r.lat},${r.lng}`
         : "https://jorgebullan.github.io/vuelveacasa/";
 
-      const texto = `${tipo} — ${comuna}\n🐾 ${nombre}${sector}${desc}\n\n📍 Ubicación en el mapa:\n${urlMaps}\n\nCompartido desde VuelveACasa Araucanía:\nhttps://jorgebullan.github.io/vuelveacasa/`;
+      const texto = `${tipo} — ${comuna}\n🐾 ${nombre}${sector}${ultimaVez}${desc}\n\n📍 Ubicación en el mapa:\n${urlMaps}\n\nCompartido desde VuelveACasa Araucanía:\nhttps://jorgebullan.github.io/vuelveacasa/`;
 
       if (navigator.share) {
         navigator.share({
@@ -404,6 +536,33 @@
         }).catch(() => {});
       } else {
         window.open(`https://wa.me/?text=${encodeURIComponent(texto)}`, "_blank");
+      }
+    };
+
+    // Marcar como reencontrado / reactivar
+    window.toggleReencontrado = async function (reporteId, ownerUid, yaReencontrado) {
+      if (!currentUser) {
+        alert("Debes iniciar sesión primero.");
+        return;
+      }
+      if (!isAdmin && currentUser.uid !== ownerUid) {
+        alert("Solo el creador del aviso o el Administrador pueden cambiar el estado.");
+        return;
+      }
+      const nuevoEstado = yaReencontrado ? "activo" : "reencontrado";
+      const pregunta = yaReencontrado
+        ? "¿Volver a marcar este aviso como activo?"
+        : "¿Confirmas que esta mascota se reencontró con su familia?";
+      if (!confirm(pregunta)) return;
+
+      try {
+        await updateDoc(doc(db, "reportes", reporteId), {
+          estado: nuevoEstado
+        });
+        showToast(yaReencontrado ? "Aviso reactivado" : "🎉 ¡Qué alegría! Marcado en casa");
+      } catch (e) {
+        console.error(e);
+        alert("No se pudo actualizar el estado: " + e.message);
       }
     };
 
@@ -822,7 +981,15 @@
     function render() {
       const filtered = allReports
         .filter(r => {
-          const matchTipo = currentFilter === "todos" || r.tipo === currentFilter;
+          const isReencontrado = r.estado === "reencontrado";
+          let matchTipo = false;
+          if (currentFilter === "reencontrado") {
+            matchTipo = isReencontrado;
+          } else if (currentFilter === "todos") {
+            matchTipo = !isReencontrado;
+          } else {
+            matchTipo = !isReencontrado && r.tipo === currentFilter;
+          }
           const matchComuna = currentComuna === "Todas" || r.comuna === currentComuna;
           return matchTipo && matchComuna;
         })
@@ -835,23 +1002,35 @@
       markersLayer.clearLayers();
       filtered.forEach(r => {
         if (typeof r.lat !== "number" || typeof r.lng !== "number") return;
+        const isReencontrado = r.estado === "reencontrado";
         const isPerdida = r.tipo === "perdida";
+        const iconClass = isReencontrado
+          ? "pin-reencontrado"
+          : (isPerdida ? "pin-perdida" : "pin-avistamiento");
+        const iconHtml = isReencontrado ? "🏠" : (isPerdida ? "!" : "👀");
+
         const icon = L.divIcon({
-          className: `custom-pin ${isPerdida ? "pin-perdida" : "pin-avistamiento"}`,
-          html: isPerdida ? "!" : "👀",
+          className: `custom-pin ${iconClass}`,
+          html: iconHtml,
           iconSize: [34, 34],
           iconAnchor: [17, 17]
         });
         const cleanPhone = String(r.telefono || "").replace(/[^\d+]/g, "");
-        const canDelete = isAdmin || (currentUser && r.userId && currentUser.uid === r.userId);
+        const canManage = isAdmin || (currentUser && r.userId && currentUser.uid === r.userId);
+        const badgeColor = isReencontrado ? "#2563eb" : (isPerdida ? "#ef4444" : "#059669");
+        const badgeText = isReencontrado
+          ? "En casa 🎉"
+          : (isPerdida ? "Perdida" : "Avistamiento");
+
         const popupHtml = `
-          <div style="width:210px;font-family:sans-serif;">
+          <div style="width:215px;font-family:sans-serif;">
             ${r.foto ? `<img src="${r.foto}" onclick="openPhoto(this.src)" style="width:100%;max-height:220px;object-fit:contain;background:#f1f5f9;border-radius:10px;cursor:pointer;margin-bottom:6px;" />` : ""}
-            <div style="font-size:10px;font-weight:800;text-transform:uppercase;color:${isPerdida ? "#ef4444" : "#059669"};margin-bottom:2px;">
-              ${isPerdida ? "Perdida" : "Avistamiento"} · ${escapeHtml(r.comuna)}
+            <div style="font-size:10px;font-weight:800;text-transform:uppercase;color:${badgeColor};margin-bottom:2px;">
+              ${badgeText} · ${escapeHtml(r.comuna)}
             </div>
             <div style="font-size:14px;font-weight:800;color:#1e293b;">${escapeHtml(r.nombre)}</div>
-            <div style="font-size:11px;color:#475569;margin-bottom:6px;">${escapeHtml(r.sector)}</div>
+            <div style="font-size:11px;color:#475569;margin-bottom:3px;">${escapeHtml(r.sector)}</div>
+            ${r.ultimaVez ? `<div style="font-size:10px;font-weight:700;color:#0f766e;background:#f0fdfa;padding:3px 6px;border-radius:6px;margin-bottom:6px;">🕒 Visto última vez: ${escapeHtml(r.ultimaVez)}</div>` : ""}
             <div style="display:flex;gap:6px;">
               <a href="tel:${cleanPhone}" style="flex:1;text-align:center;background:#F97316;color:#fff;font-size:11px;font-weight:700;padding:6px;border-radius:8px;text-decoration:none;">Llamar</a>
               <a href="https://www.google.com/maps/search/?api=1&query=${r.lat},${r.lng}" target="_blank" style="flex:1;text-align:center;background:#e2e8f0;color:#1e293b;font-size:11px;font-weight:700;padding:6px;border-radius:8px;text-decoration:none;">Mapa</a>
@@ -860,7 +1039,11 @@
               style="width:100%;margin-top:6px;background:#10b981;color:#fff;border:none;border-radius:8px;padding:6px;font-size:11px;font-weight:700;cursor:pointer;">
               📲 Compartir en WhatsApp / Redes
             </button>
-            ${canDelete ? `
+            ${canManage ? `
+              <button onclick="toggleReencontrado('${r.id}', '${r.userId || ""}', ${isReencontrado})"
+                style="width:100%;margin-top:6px;background:#2563eb;color:#fff;border:none;border-radius:8px;padding:6px;font-size:11px;font-weight:700;cursor:pointer;">
+                ${isReencontrado ? "↩️ Reactivar aviso" : "🏠 Marcar como En Casa"}
+              </button>
               <button onclick="eliminarReporte('${r.id}', '${r.userId || ""}')"
                 style="width:100%;margin-top:6px;background:#dc2626;color:#fff;border:none;border-radius:8px;padding:6px;font-size:11px;font-weight:700;cursor:pointer;">
                 ${isAdmin ? "🛡️ Eliminar (Admin)" : "🗑️ Eliminar mi aviso"}
@@ -876,30 +1059,40 @@
       if (filtered.length === 0) {
         container.innerHTML = `
           <div class="text-center py-14 text-slate-400">
-            <div class="text-4xl mb-2">🐾</div>
-            <p class="font-bold text-slate-500 text-sm">Aún no hay reportes aquí</p>
-            <p class="text-xs mt-1">Toca el botón <strong>+</strong> para publicar el primero.</p>
+            <div class="text-4xl mb-2">${currentFilter === "reencontrado" ? "🏠" : "🐾"}</div>
+            <p class="font-bold text-slate-500 text-sm">
+              ${currentFilter === "reencontrado" ? "Aún no hay casos marcados como en casa" : "Aún no hay reportes aquí"}
+            </p>
+            <p class="text-xs mt-1">
+              ${currentFilter === "reencontrado" ? "Cuando una mascota vuelva con su familia aparecerá aquí." : "Toca el botón <strong>+</strong> para publicar el primero."}
+            </p>
           </div>
         `;
         return;
       }
 
       container.innerHTML = filtered.map(r => {
+        const isReencontrado = r.estado === "reencontrado";
         const isPerdida = r.tipo === "perdida";
         const cleanPhone = String(r.telefono || "").replace(/[^\d+]/g, "");
-        const canDelete = isAdmin || (currentUser && r.userId && currentUser.uid === r.userId);
+        const canManage = isAdmin || (currentUser && r.userId && currentUser.uid === r.userId);
         return `
-          <article class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden flex flex-col">
+          <article class="bg-white rounded-2xl shadow-sm border ${isReencontrado ? "border-blue-300 ring-1 ring-blue-200" : "border-slate-200"} overflow-hidden flex flex-col">
             <div class="relative">
               ${r.foto ? `<img src="${r.foto}" onclick="openPhoto(this.src)" class="w-full max-h-80 object-contain cursor-pointer bg-slate-100" alt="${escapeHtml(r.nombre)}" />` : ""}
-              <span class="absolute top-3 left-3 px-2.5 py-1 rounded-full text-[11px] font-extrabold text-white shadow ${isPerdida ? "bg-red-500" : "bg-emerald-600"}">
-                ${isPerdida ? "PERDIDA" : "AVISTAMIENTO"}
+              <span class="absolute top-3 left-3 px-2.5 py-1 rounded-full text-[11px] font-extrabold text-white shadow ${isReencontrado ? "bg-blue-600" : (isPerdida ? "bg-red-500" : "bg-emerald-600")}">
+                ${isReencontrado ? "EN CASA 🎉" : (isPerdida ? "PERDIDA" : "AVISTAMIENTO")}
               </span>
               <span class="absolute bottom-2 right-2 bg-black/60 text-white text-[10px] font-semibold px-2 py-0.5 rounded-full">
                 ${formatDate(r.createdAt)}
               </span>
             </div>
             <div class="p-3.5">
+              ${isReencontrado ? `
+                <div class="mb-2.5 bg-blue-50 border border-blue-200 text-blue-700 text-xs font-extrabold text-center py-2 px-3 rounded-xl">
+                  🎉 ¡Se reencontró con su familia!
+                </div>
+              ` : ""}
               <div class="flex items-start justify-between gap-2">
                 <div>
                   <h3 class="text-base font-extrabold text-slate-800">${escapeHtml(r.nombre)}</h3>
@@ -907,6 +1100,11 @@
                 </div>
                 ${r.raza ? `<span class="text-[11px] font-semibold bg-slate-100 text-slate-600 px-2 py-1 rounded-lg">${escapeHtml(r.raza)}</span>` : ""}
               </div>
+              ${r.ultimaVez ? `
+                <div class="mt-2 inline-flex items-center gap-1 bg-teal-50 border border-teal-200 text-teal-800 text-[11px] font-bold px-2.5 py-1 rounded-lg">
+                  🕒 Visto última vez: ${escapeHtml(r.ultimaVez)}
+                </div>
+              ` : ""}
               ${r.descripcion ? `<p class="text-xs text-slate-600 mt-2 leading-relaxed">${escapeHtml(r.descripcion)}</p>` : ""}
               <div class="grid grid-cols-2 gap-2 mt-3">
                 <a href="tel:${cleanPhone}" class="bg-brand-500 hover:bg-brand-600 text-white text-xs font-bold py-2.5 rounded-xl text-center transition">
@@ -920,7 +1118,11 @@
                 class="mt-2 w-full bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold py-2.5 rounded-xl transition flex items-center justify-center gap-1.5 shadow-sm">
                 📲 Compartir en WhatsApp / Redes
               </button>
-              ${canDelete ? `
+              ${canManage ? `
+                <button onclick="toggleReencontrado('${r.id}', '${r.userId || ""}', ${isReencontrado})"
+                  class="mt-2 w-full bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold py-2.5 rounded-xl transition">
+                  ${isReencontrado ? "↩️ Reactivar aviso (volver a perdidas/avistamientos)" : "🏠 Marcar como En Casa (reencontrado)"}
+                </button>
                 <button onclick="eliminarReporte('${r.id}', '${r.userId || ""}')"
                   class="mt-2 w-full bg-red-600 hover:bg-red-700 text-white text-xs font-bold py-2 rounded-xl transition">
                   ${isAdmin ? "🛡️ Eliminar (Admin)" : "🗑️ Eliminar mi aviso"}
@@ -932,14 +1134,29 @@
       }).join("");
     }
 
-    // Escuchar reportes en tiempo real desde Firestore
+    // Escuchar reportes en tiempo real desde Firestore + detectar nuevos avistamientos
     const q = query(collection(db, "reportes"), orderBy("createdAt", "desc"));
     onSnapshot(
       q,
       (snapshot) => {
         document.getElementById("connDot").className = "w-2 h-2 rounded-full bg-emerald-300";
         document.getElementById("connText").textContent = "En vivo";
-        allReports = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+
+        const docs = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+        if (isFirstSnapshot) {
+          docs.forEach(d => seenReportIds.add(d.id));
+          isFirstSnapshot = false;
+          allReports = docs;
+        } else {
+          allReports = docs;
+          snapshot.docChanges().forEach(change => {
+            if (change.type === "added" && !seenReportIds.has(change.doc.id)) {
+              seenReportIds.add(change.doc.id);
+              const nuevo = { id: change.doc.id, ...change.doc.data() };
+              revisarCoincidenciaAvistamiento(nuevo);
+            }
+          });
+        }
         render();
       },
       (err) => {
@@ -980,8 +1197,10 @@
       try {
         await addDoc(collection(db, "reportes"), {
           tipo,
+          estado: "activo",
           nombre: document.getElementById("inputNombre").value.trim(),
           raza: document.getElementById("inputRaza").value.trim(),
+          ultimaVez: document.getElementById("inputUltimaVez").value.trim(),
           comuna,
           sector: document.getElementById("inputSector").value.trim(),
           telefono: document.getElementById("inputTelefono").value.trim(),
@@ -1009,7 +1228,9 @@
         }
         reportModal.classList.add("hidden");
         map.setView([lat, lng], 14);
-        showToast("¡Reporte publicado para todos!");
+        showToast(tipo === "perdida"
+          ? "¡Publicado! Toca 🔔 arriba para recibir alertas de avistamientos"
+          : "¡Avistamiento publicado para todos!");
       } catch (err) {
         console.error(err);
         showToast("No se pudo guardar el reporte");
